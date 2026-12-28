@@ -100,6 +100,7 @@ export default function ChatPage() {
   const threadShownRef = useRef(false);
   threadShownRef.current = isDesktop || mobilePane === "chat";
   const listSeqRef = useRef(0);
+  const stickRef = useRef(true); // following the newest message?
 
   const active = conversations.find((c) => c.id === activeId) ?? null;
   const compactPad = isDesktop && listWidth < 320;
@@ -244,10 +245,41 @@ export default function ChatPage() {
     };
   }, [companyId, loadConversations, loadThread]);
 
+  // ----- keep the newest message in view -----
+  // A chat always opens at the bottom and stays there while its size changes:
+  // messages arriving, photos finishing loading, the phone keyboard opening, or
+  // the pane appearing from behind the list. If the user scrolls up to read
+  // older messages, leave them there until they come back down.
+  const hasActive = Boolean(active);
   useEffect(() => {
     const el = scrollRef.current;
+    if (!el) return;
+    const follow = () => {
+      if (stickRef.current) el.scrollTop = el.scrollHeight;
+    };
+    const onScroll = () => {
+      if (el.clientHeight === 0) return; // hidden behind the list on phones
+      stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    };
+    const ro = new ResizeObserver(follow);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [hasActive]);
+
+  const scrollToNewest = useCallback(() => {
+    stickRef.current = true;
+    const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [activeId, messages.length]);
+  }, []);
+
+  useEffect(() => {
+    scrollToNewest();
+  }, [activeId, scrollToNewest]);
 
   // Auto-grow the reply box as the user types multiple lines. It never shrinks
   // below one line (min-height in CSS) and never grows past MAX; only past MAX
@@ -373,6 +405,7 @@ export default function ChatPage() {
 
   function openConversation(id: string) {
     openedIdRef.current = id;
+    scrollToNewest();
     setActiveId(id);
     setMobilePane("chat");
     setSendError("");
@@ -406,6 +439,7 @@ export default function ChatPage() {
       return;
     }
     setDraft("");
+    scrollToNewest();
     loadThread(active.id);
     loadConversations();
   }
