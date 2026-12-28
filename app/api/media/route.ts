@@ -4,10 +4,18 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
 
-// GET /api/media?m=<messageId>&i=<index>
+// GET /api/media?m=<messageId>&i=<index>[&dl=1]   (dl=1 downloads the file)
 // Streams a Twilio media file. Access is gated by RLS: the message is read as
 // the logged-in user, so only members (or super-admins) of its company can see
 // it. Twilio credentials are used server-side to fetch the file.
+// Types a browser may show in a tab. The type is chosen by whoever sent the
+// message, so anything else (HTML, SVG...) is only ever downloaded: opened in a
+// tab, it could run code on this site as the logged-in user.
+const VIEWABLE = /^(image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)|video\/[\w.+-]+|audio\/[\w.+-]+)$/;
+const EXTENSIONS: Record<string, string> = {
+  jpeg: "jpg", quicktime: "mov", "3gpp": "3gp", mpeg: "mp3", plain: "txt", "x-vcard": "vcf",
+};
+
 export async function GET(req: NextRequest) {
   const messageId = req.nextUrl.searchParams.get("m");
   const index = parseInt(req.nextUrl.searchParams.get("i") || "0", 10) || 0;
@@ -39,10 +47,21 @@ export async function GET(req: NextRequest) {
   const res = await fetch(urls[index], { headers: { Authorization: authHeader } });
   if (!res.ok) return new Response("Media unavailable", { status: 502 });
 
+  const type = (res.headers.get("content-type") || "application/octet-stream")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const sub = type.split("/")[1] ?? "";
+  const ext = EXTENSIONS[sub] ?? (/^[a-z0-9]{2,5}$/.test(sub) ? sub : "bin");
+  const name = `chat-${messageId.replace(/[^\w-]/g, "").slice(0, 8)}-${index + 1}.${ext}`;
+  const download = req.nextUrl.searchParams.get("dl") === "1" || !VIEWABLE.test(type);
+
   const buf = await res.arrayBuffer();
   return new Response(buf, {
     headers: {
-      "Content-Type": res.headers.get("content-type") || "application/octet-stream",
+      "Content-Type": type,
+      "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${name}"`,
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, max-age=3600",
     },
   });

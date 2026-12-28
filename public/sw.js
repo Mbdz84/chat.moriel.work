@@ -49,7 +49,15 @@ self.addEventListener("push", (event) => {
     renotify: Boolean(data.tag),
     data: { url: data.url || "/chat" },
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(title, options),
+      // If the app is open, tell it to load the new message now.
+      self.clients
+        .matchAll({ type: "window", includeUncontrolled: true })
+        .then((list) => list.forEach((c) => c.postMessage({ type: "chat-changed" }))),
+    ])
+  );
 });
 
 // The browser occasionally rotates or expires a push subscription. When that

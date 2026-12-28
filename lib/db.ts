@@ -27,13 +27,16 @@ export type DbMessage = {
   media_urls: string[] | null;
 };
 
-export async function fetchConversations(companyId: string): Promise<DbConversation[]> {
+// Returns null when the request failed (e.g. the phone just woke up and has no
+// signal yet), so callers can keep what is on screen instead of blanking it.
+export async function fetchConversations(companyId: string): Promise<DbConversation[] | null> {
   const s = createClient();
-  const { data } = await s
+  const { data, error } = await s
     .from("conversations")
     .select("*")
     .eq("company_id", companyId)
     .order("last_message_at", { ascending: false });
+  if (error) return null;
   return (data ?? []) as DbConversation[];
 }
 
@@ -54,13 +57,15 @@ export async function fetchNumbers(companyId: string): Promise<DbNumber[]> {
   }
 }
 
-export async function fetchMessages(conversationId: string): Promise<DbMessage[]> {
+// Returns null when the request failed (see fetchConversations).
+export async function fetchMessages(conversationId: string): Promise<DbMessage[] | null> {
   const s = createClient();
-  const { data } = await s
+  const { data, error } = await s
     .from("messages")
     .select("id, conversation_id, direction, channel, body, status, created_at, media_urls")
     .eq("conversation_id", conversationId)
     .order("created_at", { ascending: true });
+  if (error) return null;
   return (data ?? []) as DbMessage[];
 }
 

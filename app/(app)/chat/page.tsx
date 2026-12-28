@@ -94,6 +94,12 @@ export default function ChatPage() {
   const activeIdRef = useRef("");
   const pushedRef = useRef(false);
   activeIdRef.current = activeId;
+  // The conversation the user actually opened. The list auto-selects its first
+  // row, which must not count as "read".
+  const openedIdRef = useRef("");
+  const threadShownRef = useRef(false);
+  threadShownRef.current = isDesktop || mobilePane === "chat";
+  const listSeqRef = useRef(0);
 
   const active = conversations.find((c) => c.id === activeId) ?? null;
   const compactPad = isDesktop && listWidth < 320;
@@ -133,26 +139,50 @@ export default function ChatPage() {
 
   // ----- load conversations for the active company -----
   const loadConversations = useCallback(async () => {
-    if (!companyId) {
-      setConversations([]);
-      return;
+    const seq = ++listSeqRef.current;
+    if (!companyId) return;
+    const rows = await fetchConversations(companyId);
+    // Failed: keep what's on screen. Superseded: a newer load will win.
+    if (!rows || seq !== listSeqRef.current) return;
+
+    // A message in the thread being read right now is already read.
+    const openId = openedIdRef.current;
+    const reading =
+      openId === activeIdRef.current &&
+      threadShownRef.current &&
+      document.visibilityState === "visible";
+    const open = reading ? rows.find((c) => c.id === openId) : undefined;
+    if (open && open.unread > 0) {
+      open.unread = 0;
+      patchConversation(open.id, { unread: 0 }).then(notifyUnread);
     }
-    setConversations(await fetchConversations(companyId));
+    setConversations(rows);
     notifyUnread();
   }, [companyId]);
+
+  // ----- load the open thread (ignores replies for a thread we've since left) -----
+  const loadThread = useCallback(async (id: string) => {
+    const rows = await fetchMessages(id);
+    if (rows && activeIdRef.current === id) setMessages(rows);
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     // Spin for at least one full rotation, even if the reload is instant.
     setRefreshing(true);
     const minSpin = new Promise((res) => setTimeout(res, 600));
     try {
-      await Promise.all([loadConversations(), minSpin]);
+      await Promise.all([
+        loadConversations(),
+        activeIdRef.current ? loadThread(activeIdRef.current) : null,
+        minSpin,
+      ]);
     } finally {
       setRefreshing(false);
     }
-  }, [loadConversations]);
+  }, [loadConversations, loadThread]);
 
   useEffect(() => {
+    setConversations([]); // never show the previous company's list
     loadConversations();
   }, [loadConversations]);
 
@@ -176,27 +206,31 @@ export default function ChatPage() {
     };
   }, [companyId]);
 
-  // ----- realtime: refresh on any message/conversation change -----
+  useEffect(() => {
+    if (!activeId) {
+      setMessages([]);
+      return;
+    }
+    loadThread(activeId);
+  }, [activeId, loadThread]);
+
+  // ----- live updates: reload the list and the open thread -----
+  // "chat:sync" comes from LiveSync (server ping, push, app reopened, backup
+  // check). The database subscription stays as an extra source.
   useEffect(() => {
     if (!companyId) return;
+    const syncAll = () => {
+      if (activeIdRef.current) loadThread(activeIdRef.current);
+      loadConversations();
+    };
+    window.addEventListener("chat:sync", syncAll);
     const supabase = createClient();
     const channel = supabase
       .channel(`company-${companyId}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "messages", filter: `company_id=eq.${companyId}` },
-        (payload: { new?: { conversation_id?: string } }) => {
-          const cid = payload.new?.conversation_id;
-          if (cid && cid === activeIdRef.current) {
-            // Message landed in the conversation that's open on screen — it's
-            // already read, so clear unread in the DB before refreshing the list
-            // (otherwise the trigger's +1 leaves a stuck badge).
-            fetchMessages(activeIdRef.current).then(setMessages);
-            patchConversation(cid, { unread: 0 }).then(loadConversations);
-          } else {
-            loadConversations();
-          }
-        }
+        syncAll
       )
       .on(
         "postgres_changes",
@@ -205,18 +239,10 @@ export default function ChatPage() {
       )
       .subscribe();
     return () => {
+      window.removeEventListener("chat:sync", syncAll);
       supabase.removeChannel(channel);
     };
-  }, [companyId, loadConversations]);
-
-  // ----- load messages when the active conversation changes -----
-  useEffect(() => {
-    if (!activeId) {
-      setMessages([]);
-      return;
-    }
-    fetchMessages(activeId).then(setMessages);
-  }, [activeId]);
+  }, [companyId, loadConversations, loadThread]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -346,6 +372,7 @@ export default function ChatPage() {
   }, [tab, conversations]);
 
   function openConversation(id: string) {
+    openedIdRef.current = id;
     setActiveId(id);
     setMobilePane("chat");
     setSendError("");
@@ -379,7 +406,7 @@ export default function ChatPage() {
       return;
     }
     setDraft("");
-    fetchMessages(active.id).then(setMessages);
+    loadThread(active.id);
     loadConversations();
   }
 
@@ -602,7 +629,7 @@ export default function ChatPage() {
           {active ? (
             <>
               {/* Header */}
-              <div className="min-h-14 shrink-0 flex items-center gap-2 px-3 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800">
+              <div className="min-h-14 shrink-0 flex flex-wrap md:flex-nowrap items-center gap-2 px-3 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800">
                 <button
                   onClick={goBackToList}
                   className="md:hidden w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -613,11 +640,14 @@ export default function ChatPage() {
                   </svg>
                 </button>
 
-                <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                  <ChannelBadge channel={active.channel ?? "sms"} />
-                  <Chip active={modeFor(active) === "number"} onClick={() => setMode(active, "number")}>
-                    {formatNumber(active.contact_number)}
-                  </Chip>
+                <ChannelBadge channel={active.channel ?? "sms"} />
+                <div className="flex-1 md:flex-initial flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="flex items-center gap-0.5 min-w-0">
+                    <Chip active={modeFor(active) === "number"} onClick={() => setMode(active, "number")}>
+                      {formatNumber(active.contact_number)}
+                    </Chip>
+                    <CopyBtn key={active.id} text={formatNumber(active.contact_number)} what="number" />
+                  </span>
                   {activeName && (
                     <Chip active={modeFor(active) === "name"} onClick={() => setMode(active, "name")}>
                       {activeName}
@@ -628,7 +658,8 @@ export default function ChatPage() {
                   </span>
                 </div>
 
-                <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                {/* Phones: second row, aligned left, so the full number fits above. */}
+                <div className="w-full -ml-1 md:w-auto md:ml-auto flex items-center gap-0.5 shrink-0">
                   <IconBtn title={active.muted ? "Unmute" : "Mute"} onClick={() => toggleMute(active)} active={active.muted}>
                     {active.muted ? <MuteIcon big /> : <BellIcon />}
                   </IconBtn>
@@ -740,7 +771,7 @@ function renderWithDayDividers(messages: DbMessage[]) {
 function Bubble({ m }: { m: DbMessage }) {
   const out = m.direction === "out";
   return (
-    <div className={`flex ${out ? "justify-end" : "justify-start"}`}>
+    <div className={`flex items-center gap-1 ${out ? "justify-end" : "justify-start"}`}>
       <div
         className={`relative max-w-[80%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-sm shadow-soft ${
           out ? "bg-brand-600 text-white rounded-br-md" : "bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-md"
@@ -749,13 +780,33 @@ function Bubble({ m }: { m: DbMessage }) {
         {m.media_urls && m.media_urls.length > 0 && (
           <span className="block mb-1 space-y-1">
             {m.media_urls.map((_, i) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                key={i}
-                src={`/api/media?m=${m.id}&i=${i}`}
-                alt="Attachment"
-                className="rounded-lg max-w-full max-h-72 object-cover block"
-              />
+              <span key={i} className="relative block w-fit min-w-[96px] min-h-[48px]">
+                <a
+                  href={`/api/media?m=${m.id}&i=${i}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open full size"
+                  className="block"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`/api/media?m=${m.id}&i=${i}`}
+                    alt="Attachment"
+                    className="rounded-lg max-w-full max-h-72 object-cover block"
+                  />
+                </a>
+                <a
+                  href={`/api/media?m=${m.id}&i=${i}&dl=1`}
+                  download
+                  title="Download"
+                  aria-label="Download attachment"
+                  className="absolute top-1.5 right-1.5 w-9 h-9 rounded-lg flex items-center justify-center bg-black/55 hover:bg-black/75 text-white transition-colors"
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />
+                  </svg>
+                </a>
+              </span>
             ))}
           </span>
         )}
@@ -767,6 +818,7 @@ function Bubble({ m }: { m: DbMessage }) {
           {out && <Ticks status={m.status} />}
         </span>
       </div>
+      {!out && m.body && <CopyBtn text={m.body} what="message" />}
     </div>
   );
 }
@@ -868,6 +920,50 @@ function IconBtn({
   return (
     <button onClick={onClick} title={title} className={`${base} ${tone}`}>
       {children}
+    </button>
+  );
+}
+
+// Copies `text` and shows a green check for a moment.
+function CopyBtn({ text, what }: { text: string; what: "number" | "message" }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      // Clipboard blocked — leave the icon unchanged so it doesn't look copied.
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title={copied ? "Copied" : `Copy ${what}`}
+      aria-label={copied ? "Copied" : `Copy ${what}`}
+      className={`w-8 h-8 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+        copied
+          ? "text-green-600 dark:text-green-400"
+          : "text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
+      }`}
+    >
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        {copied ? (
+          <path d="M20 6 9 17l-5-5" />
+        ) : (
+          <>
+            <rect x="9" y="9" width="12" height="12" rx="2" />
+            <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+          </>
+        )}
+      </svg>
     </button>
   );
 }

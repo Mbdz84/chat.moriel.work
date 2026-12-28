@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { formatNumber } from "@/lib/format";
 import { useCallerId, type CallerIdEntry } from "@/lib/callerId";
 import { useCompany } from "@/lib/company";
+import { APP_VERSION } from "@/lib/version";
 import TwilioSettings from "@/components/TwilioSettings";
 import NotificationsSettings from "@/components/NotificationsSettings";
 import CompanySettings from "@/components/CompanySettings";
@@ -68,6 +69,11 @@ export default function SettingsPage() {
         {tab === "caller-id" && isAdmin && <CallerIdManager />}
         {tab === "notifications" && <NotificationsSettings />}
         {tab === "account" && <AccountSettings />}
+
+        {/* On mobile the version is at the bottom of the side menu instead. */}
+        <p className="hidden md:block pt-2 text-center text-xs text-slate-400">
+          Version {APP_VERSION}
+        </p>
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getSuperadmin } from "@/lib/superadmin";
 import { sendSms } from "@/lib/twilio";
+import { pingChatChanged } from "@/lib/realtime";
 
 export const runtime = "nodejs";
 
@@ -94,6 +95,7 @@ export async function POST(req: NextRequest) {
     status,
     twilio_sid: sid,
   });
+  await pingChatChanged(convo.company_id); // update other open devices
 
   if (status === "failed") {
     return NextResponse.json({ error: "Twilio rejected the message." }, { status: 502 });

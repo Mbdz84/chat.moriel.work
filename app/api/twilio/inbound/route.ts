@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { validateTwilioSignature } from "@/lib/twilio";
 import { normalizeNumber, formatNumber } from "@/lib/format";
 import { sendPushToUsers } from "@/lib/webpush";
+import { pingChatChanged } from "@/lib/realtime";
 
 export const runtime = "nodejs";
 
@@ -91,6 +92,9 @@ export async function POST(req: NextRequest) {
       twilio_sid: sid,
       media_urls: mediaUrls.length ? mediaUrls : null,
     });
+
+    // Tell open apps right away, before the slower notification work below.
+    await pingChatChanged(companyId);
 
     // Notify company members (unless the conversation is muted).
     if (!convo.muted) {

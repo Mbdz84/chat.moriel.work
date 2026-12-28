@@ -50,7 +50,9 @@ export async function sendPushToUsers(
       try {
         await webpush.sendNotification(
           { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-          JSON.stringify(payload)
+          JSON.stringify(payload),
+          // "high" = deliver now even if the phone is asleep; keep trying for 24h.
+          { urgency: "high", TTL: 60 * 60 * 24 }
         );
       } catch (e) {
         const code = (e as { statusCode?: number }).statusCode;

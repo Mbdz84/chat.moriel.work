@@ -8,6 +8,7 @@ import FontSizeControl from "./FontSizeControl";
 import CompanySwitcher from "./CompanySwitcher";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/lib/company";
+import { APP_VERSION } from "@/lib/version";
 
 type Tab = {
   href: string;
@@ -32,9 +33,14 @@ const TABS: Tab[] = [
     href: "/chat",
     label: "Chat",
     icon: (
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
-      </svg>
+      <span className="flex items-center gap-1">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
+        </svg>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="#25D366" aria-hidden="true">
+          <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.885-9.885 9.885M20.52 3.449C18.24 1.245 15.24 0 12.045 0 5.463 0 .104 5.334.101 11.892c0 2.096.549 4.14 1.595 5.945L0 24l6.335-1.652a12.062 12.062 0 005.71 1.447h.006c6.585 0 11.946-5.336 11.949-11.896C24 8.552 22.746 5.55 20.52 3.449" />
+        </svg>
+      </span>
     ),
   },
   {
@@ -123,19 +129,20 @@ export default function TopBar() {
     }
     const s = createClient();
     const load = async () => {
-      const { count } = await s
+      const { count, error } = await s
         .from("conversations")
         .select("id", { count: "exact", head: true })
         .eq("company_id", companyId)
         .eq("status", "inbox")
         .gt("unread", 0);
-      setUnread(count ?? 0);
+      if (!error) setUnread(count ?? 0); // keep the last count if offline
     };
     load();
     // Recount instantly when the chat view marks something read/unread in this
     // same tab (realtime alone can lag or miss the conversations update).
     const onLocal = () => load();
     window.addEventListener("chat:unread", onLocal);
+    window.addEventListener("chat:sync", onLocal);
     const ch = s
       .channel(`unread-${companyId}`)
       .on(
@@ -151,6 +158,7 @@ export default function TopBar() {
       .subscribe();
     return () => {
       window.removeEventListener("chat:unread", onLocal);
+      window.removeEventListener("chat:sync", onLocal);
       s.removeChannel(ch);
     };
   }, [companyId]);
@@ -208,6 +216,7 @@ export default function TopBar() {
               <Link
                 key={t.href}
                 href={t.href}
+                title={t.label}
                 className={`relative flex items-center gap-2 px-2 sm:px-3 h-9 rounded-lg text-sm font-medium transition-colors ${
                   active
                     ? "bg-brand-50 text-brand-700 dark:bg-brand-600/15 dark:text-brand-300"
@@ -222,7 +231,9 @@ export default function TopBar() {
                     </span>
                   )}
                 </span>
-                <span className="hidden sm:block">{t.label}</span>
+                {t.href !== "/chat" && (
+                  <span className="hidden sm:block">{t.label}</span>
+                )}
               </Link>
             );
           })}
@@ -383,6 +394,7 @@ export default function TopBar() {
               {signOutIcon}
               <span>Sign out</span>
             </button>
+            <p className="text-center text-xs text-slate-400">Version {APP_VERSION}</p>
           </div>
         </aside>
       </div>
