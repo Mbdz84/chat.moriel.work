@@ -591,8 +591,8 @@ export default function ChatPage() {
                           {formatNumber(c.our_number)}
                         </span>
                         {numberLabels[normalizeNumber(c.our_number)] && (
-                          <span className="text-[11px] text-slate-400 truncate max-w-[130px]">
-                            {numberLabels[normalizeNumber(c.our_number)]}
+                          <span className="text-[11px] text-black dark:text-white truncate max-w-[150px]">
+                            To: {numberLabels[normalizeNumber(c.our_number)]}
                           </span>
                         )}
                       </span>
