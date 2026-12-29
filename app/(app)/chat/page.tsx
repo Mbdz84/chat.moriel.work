@@ -663,10 +663,11 @@ export default function ChatPage() {
           {active ? (
             <>
               {/* Header */}
-              <div className="min-h-14 shrink-0 flex flex-wrap md:flex-nowrap items-center gap-2 px-3 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800">
+              <div className="shrink-0 px-2 md:px-4 py-1 md:py-2 border-b border-slate-200 dark:border-slate-800">
+              <div className="md:min-h-10 flex items-center gap-1 md:gap-2">
                 <button
                   onClick={goBackToList}
-                  className="md:hidden w-9 h-9 -ml-1 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="md:hidden w-6 h-9 shrink-0 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                   aria-label="Back"
                 >
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -675,7 +676,7 @@ export default function ChatPage() {
                 </button>
 
                 <ChannelBadge channel={active.channel ?? "sms"} />
-                <div className="flex-1 md:flex-initial flex items-center gap-2 min-w-0 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0 shrink-0 md:shrink">
                   <span className="flex items-center gap-0.5 min-w-0">
                     <Chip active={modeFor(active) === "number"} onClick={() => setMode(active, "number")}>
                       {formatNumber(active.contact_number)}
@@ -683,22 +684,24 @@ export default function ChatPage() {
                     <CopyBtn key={active.id} text={formatNumber(active.contact_number)} what="number" />
                   </span>
                   {activeName && (
-                    <Chip active={modeFor(active) === "name"} onClick={() => setMode(active, "name")}>
-                      {activeName}
-                    </Chip>
+                    <span className="hidden md:flex min-w-0">
+                      <Chip active={modeFor(active) === "name"} onClick={() => setMode(active, "name")}>
+                        {activeName}
+                      </Chip>
+                    </span>
                   )}
-                  <span className="text-xs text-slate-400 hidden sm:block">
+                  <span className="text-xs text-slate-400 hidden md:block whitespace-nowrap">
                     via {formatNumber(active.our_number)}
                   </span>
                   {numberLabels[normalizeNumber(active.our_number)] && (
-                    <span className="text-xs text-black dark:text-white truncate max-w-full">
+                    <span className="text-xs text-black dark:text-white truncate hidden md:block">
                       To: {numberLabels[normalizeNumber(active.our_number)]}
                     </span>
                   )}
                 </div>
 
-                {/* Phones: second row, aligned left, so the full number fits above. */}
-                <div className="w-full -ml-1 md:w-auto md:ml-auto flex items-center gap-0.5 shrink-0">
+                {/* Phones: same row as the number; buttons share the space left. */}
+                <div className="flex-1 min-w-0 md:flex-none md:ml-auto flex items-center justify-end md:gap-0.5">
                   <IconBtn title={active.muted ? "Unmute" : "Mute"} onClick={() => toggleMute(active)} active={active.muted}>
                     {active.muted ? <MuteIcon big /> : <BellIcon />}
                   </IconBtn>
@@ -728,6 +731,31 @@ export default function ChatPage() {
                     </svg>
                   </IconBtn>
                 </div>
+              </div>
+
+              {/* Phones: compact second row — contact name (if any) + source. */}
+              {(activeName || numberLabels[normalizeNumber(active.our_number)]) && (
+                <div className="md:hidden flex items-center justify-center gap-2 text-xs leading-none pb-0.5">
+                  {activeName && (
+                    <button
+                      onClick={() => setMode(active, "name")}
+                      title="Set as the label shown in the list"
+                      className={`px-2 py-1 rounded-md font-medium truncate max-w-[45vw] ${
+                        modeFor(active) === "name"
+                          ? "bg-brand-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {activeName}
+                    </button>
+                  )}
+                  {numberLabels[normalizeNumber(active.our_number)] && (
+                    <span className="text-black dark:text-white truncate py-0.5">
+                      To: {numberLabels[normalizeNumber(active.our_number)]}
+                    </span>
+                  )}
+                </div>
+              )}
               </div>
 
               {/* Messages */}
@@ -899,7 +927,7 @@ function ChannelBadge({ channel }: { channel: "sms" | "whatsapp" }) {
   const isWa = channel === "whatsapp";
   return (
     <span
-      className="w-7 h-7 rounded-full flex items-center justify-center text-white shrink-0 shadow-soft"
+      className="w-5 h-5 md:w-7 md:h-7 p-0.5 md:p-0 rounded-full flex items-center justify-center text-white shrink-0 shadow-soft"
       style={{ backgroundColor: isWa ? "#25D366" : "#64748b" }}
       title={isWa ? "WhatsApp" : "SMS"}
       aria-label={isWa ? "WhatsApp conversation" : "SMS conversation"}
@@ -936,7 +964,7 @@ function Chip({ children, active, onClick }: { children: React.ReactNode; active
     <button
       onClick={onClick}
       title="Set as the label shown in the list"
-      className={`px-2.5 h-7 rounded-lg text-sm font-medium truncate max-w-[45vw] transition-colors ${
+      className={`px-1.5 md:px-2.5 h-7 rounded-lg text-sm font-medium truncate max-w-[45vw] transition-colors ${
         active ? "bg-brand-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
       }`}
     >
@@ -950,7 +978,7 @@ function IconBtn({
 }: {
   children: React.ReactNode; title: string; onClick: () => void; danger?: boolean; active?: boolean;
 }) {
-  const base = "w-9 h-9 rounded-lg flex items-center justify-center transition-colors";
+  const base = "flex-1 min-w-0 max-w-9 h-9 md:flex-none md:w-9 rounded-lg flex items-center justify-center transition-colors";
   const tone = danger
     ? "text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"
     : active
@@ -987,7 +1015,7 @@ function CopyBtn({ text, what }: { text: string; what: "number" | "message" }) {
       onClick={copy}
       title={copied ? "Copied" : `Copy ${what}`}
       aria-label={copied ? "Copied" : `Copy ${what}`}
-      className={`w-8 h-8 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+      className={`${what === "number" ? "w-6 md:w-8" : "w-8"} h-8 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
         copied
           ? "text-green-600 dark:text-green-400"
           : "text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
