@@ -690,6 +690,11 @@ export default function ChatPage() {
                   <span className="text-xs text-slate-400 hidden sm:block">
                     via {formatNumber(active.our_number)}
                   </span>
+                  {numberLabels[normalizeNumber(active.our_number)] && (
+                    <span className="text-xs text-black dark:text-white truncate max-w-full">
+                      To: {numberLabels[normalizeNumber(active.our_number)]}
+                    </span>
+                  )}
                 </div>
 
                 {/* Phones: second row, aligned left, so the full number fits above. */}
