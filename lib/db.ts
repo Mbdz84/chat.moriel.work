@@ -99,19 +99,33 @@ export async function deleteConversation(
   return { ok: true };
 }
 
-// Send an outgoing SMS (server route handles Twilio + writing the row).
+// Send an outgoing message (server route handles Twilio + writing the row).
+// `sentPhotos` is how many photos went out before a failure, so a retry
+// doesn't send those again.
 export async function sendMessage(
   conversationId: string,
-  body: string
-): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch("/api/messages/send", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversationId, body }),
-  });
+  body: string,
+  photos: Blob[] = []
+): Promise<{ ok: boolean; error?: string; sentPhotos?: number }> {
+  const form = new FormData();
+  form.append("conversationId", conversationId);
+  form.append("body", body);
+  photos.forEach((p, i) => form.append("photos", p, `photo-${i + 1}.jpg`));
+  let res: Response;
+  try {
+    res = await fetch("/api/messages/send", { method: "POST", body: form });
+  } catch {
+    return {
+      ok: false,
+      error: "Connection lost. Check the chat before sending again — it may have gone out.",
+    };
+  }
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to send." };
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      sentPhotos?: number;
+    };
+    return { ok: false, error: data.error ?? "Failed to send.", sentPhotos: data.sentPhotos };
   }
   return { ok: true };
 }

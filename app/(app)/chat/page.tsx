@@ -22,8 +22,11 @@ import {
   type ConvoStatus,
 } from "@/lib/db";
 import { createClient } from "@/lib/supabase/client";
+import { MAX_PHOTOS, preparePhoto } from "@/lib/photo";
+import EmojiPicker from "@/components/EmojiPicker";
 
 type DisplayMode = "name" | "number";
+type DraftPhoto = { id: number; blob: Blob; url: string };
 
 const AVATAR_COLORS = [
   "#6366f1", "#ef4444", "#f59e0b", "#10b981", "#8b5cf6",
@@ -82,6 +85,9 @@ export default function ChatPage() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
+  const [photos, setPhotos] = useState<DraftPhoto[]>([]);
+  const [addingPhotos, setAddingPhotos] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [mobilePane, setMobilePane] = useState<"list" | "chat">("list");
   const [listWidth, setListWidth] = useState(360);
@@ -91,6 +97,10 @@ export default function ChatPage() {
   const draggingRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerBoxRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const caretRef = useRef(0); // where the next emoji goes in the reply
+  const photoIdRef = useRef(0);
   const activeIdRef = useRef("");
   const pushedRef = useRef(false);
   activeIdRef.current = activeId;
@@ -295,6 +305,74 @@ export default function ChatPage() {
     el.style.overflowY = el.scrollHeight > MAX ? "auto" : "hidden";
   }, [draft, activeId]);
 
+  // ----- photos and emoji belong to the open chat -----
+  // Unsent photos are dropped on switching chats, so they can't go to the wrong
+  // person.
+  useEffect(() => {
+    return () => {
+      setPhotos((prev) => {
+        prev.forEach((p) => URL.revokeObjectURL(p.url));
+        return [];
+      });
+      setEmojiOpen(false);
+    };
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!composerBoxRef.current?.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEmojiOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [emojiOpen]);
+
+  function addEmoji(emoji: string) {
+    const at = Math.min(caretRef.current, draft.length);
+    const next = at + emoji.length;
+    caretRef.current = next;
+    setDraft((d) => d.slice(0, at) + emoji + d.slice(at));
+    // On phones, leave the box alone: focusing it would bring up the keyboard.
+    if (isDesktop) {
+      requestAnimationFrame(() => {
+        composerRef.current?.focus();
+        composerRef.current?.setSelectionRange(next, next);
+      });
+    }
+  }
+
+  async function addPhotos(files: File[]) {
+    const chatId = activeId;
+    const room = MAX_PHOTOS - photos.length;
+    setSendError(files.length > room ? `You can send up to ${MAX_PHOTOS} photos at a time.` : "");
+    setAddingPhotos(true);
+    for (const file of files.slice(0, room)) {
+      try {
+        const blob = await preparePhoto(file);
+        if (activeIdRef.current !== chatId) break; // moved to another chat
+        const photo = { id: ++photoIdRef.current, blob, url: URL.createObjectURL(blob) };
+        setPhotos((prev) => [...prev, photo]);
+      } catch {
+        if (activeIdRef.current === chatId) {
+          setSendError(`Could not open "${file.name}". Try a JPG or PNG photo.`);
+        }
+      }
+    }
+    setAddingPhotos(false);
+  }
+
+  function dropPhotos(ids: number[]) {
+    photos.filter((p) => ids.includes(p.id)).forEach((p) => URL.revokeObjectURL(p.url));
+    setPhotos((prev) => prev.filter((p) => !ids.includes(p.id)));
+  }
+
   // ----- Android back button: return to the list instead of leaving the app -----
   // When a chat opens on a phone, push a history entry. The hardware/gesture
   // back button then pops that entry (popstate) and we show the list again.
@@ -429,16 +507,27 @@ export default function ChatPage() {
 
   async function onSend() {
     const body = draft.trim();
-    if (!body || !active || sending) return;
+    if ((!body && photos.length === 0) || !active || sending || addingPhotos) return;
+    setEmojiOpen(false);
     setSending(true);
     setSendError("");
-    const res = await sendMessage(active.id, body);
+    const res = await sendMessage(
+      active.id,
+      body,
+      photos.map((p) => p.blob)
+    );
     setSending(false);
     if (!res.ok) {
       setSendError(res.error ?? "Failed to send.");
+      if (res.sentPhotos) {
+        // Some went out (the text goes with the first): keep only the rest.
+        dropPhotos(photos.slice(0, res.sentPhotos).map((p) => p.id));
+        setDraft("");
+      }
       return;
     }
     setDraft("");
+    dropPhotos(photos.map((p) => p.id));
     scrollToNewest();
     loadThread(active.id);
     loadConversations();
@@ -601,7 +690,7 @@ export default function ChatPage() {
                     <div className="flex items-center justify-between gap-2 mt-0.5">
                       <span className="text-sm text-slate-500 dark:text-slate-400 truncate">
                         {c.last_direction === "out" ? "You: " : ""}
-                        {c.last_body ?? "No messages yet"}
+                        {c.last_body || (c.last_direction ? "📷 Photo" : "No messages yet")}
                       </span>
                       {c.unread > 0 && (
                         <span className="shrink-0 bg-brand-600 text-white text-[11px] font-semibold rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center">
@@ -766,13 +855,74 @@ export default function ChatPage() {
               </div>
 
               {/* Composer */}
-              <div className="shrink-0 border-t border-slate-200 dark:border-slate-800">
+              <div ref={composerBoxRef} className="relative shrink-0 border-t border-slate-200 dark:border-slate-800">
+                {emojiOpen && <EmojiPicker onPick={addEmoji} />}
                 {sendError && <p className="px-4 pt-2 text-xs text-red-500">{sendError}</p>}
+                {(photos.length > 0 || addingPhotos) && (
+                  <div className="px-3 sm:px-4 pt-3 flex flex-wrap items-center gap-2">
+                    {photos.map((p, i) => (
+                      <span key={p.id} className="relative">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={p.url} alt={`Photo ${i + 1} to send`} className="w-16 h-16 rounded-lg object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => dropPhotos([p.id])}
+                          disabled={sending}
+                          title="Remove photo"
+                          aria-label={`Remove photo ${i + 1}`}
+                          className="absolute top-0 right-0 w-7 h-7 rounded-lg flex items-center justify-center bg-black/60 hover:bg-black/80 text-white disabled:opacity-40"
+                        >
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                            <path d="M6 6l12 12M18 6 6 18" />
+                          </svg>
+                        </button>
+                      </span>
+                    ))}
+                    {addingPhotos && <span className="text-xs text-slate-500 dark:text-slate-400">Adding photo…</span>}
+                  </div>
+                )}
                 <div className="px-3 sm:px-4 py-3 flex items-end gap-2 sm:gap-3">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = ""; // so the same photo can be picked again
+                      if (files.length) addPhotos(files);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={sending || addingPhotos || photos.length >= MAX_PHOTOS}
+                    title="Add photo"
+                    aria-label="Add photo"
+                    className="w-10 h-11 shrink-0 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                  >
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7M16 5h6M19 2v6" />
+                      <circle cx="9" cy="9" r="2" />
+                      <path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" />
+                    </svg>
+                  </button>
+                  <div className="relative flex-1 min-w-0 flex">
                   <textarea
                     ref={composerRef}
                     value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => {
+                      caretRef.current = e.target.selectionEnd;
+                      setDraft(e.target.value);
+                    }}
+                    onSelect={(e) => {
+                      caretRef.current = e.currentTarget.selectionEnd;
+                    }}
+                    onFocus={() => {
+                      // Phones: the keyboard takes the emoji panel's place.
+                      if (!isDesktop) setEmojiOpen(false);
+                    }}
                     onKeyDown={(e) => {
                       // Desktop: Enter sends, Shift+Enter makes a new line.
                       // Mobile: Enter always makes a new line — only the Send
@@ -784,11 +934,33 @@ export default function ChatPage() {
                     }}
                     rows={1}
                     placeholder="Type a reply…"
-                    className="flex-1 resize-none rounded-xl bg-slate-100 dark:bg-slate-800 px-4 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-brand-500/40 placeholder:text-slate-400 min-h-[44px] max-h-32 overflow-y-hidden scroll-thin"
+                    className="w-full resize-none rounded-xl bg-slate-100 dark:bg-slate-800 pl-4 pr-11 py-2.5 text-sm leading-6 outline-none focus:ring-2 focus:ring-brand-500/40 placeholder:text-slate-400 min-h-[44px] max-h-32 overflow-y-hidden scroll-thin"
                   />
                   <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      if (isDesktop) e.preventDefault(); // keep typing where you were
+                    }}
+                    onClick={() => {
+                      if (!isDesktop) composerRef.current?.blur();
+                      setEmojiOpen((v) => !v);
+                    }}
+                    title="Emoji"
+                    aria-label="Emoji"
+                    aria-expanded={emojiOpen}
+                    className={`absolute right-0.5 bottom-0.5 w-10 h-10 rounded-xl flex items-center justify-center transition-colors ${
+                      emojiOpen ? "text-brand-600 dark:text-brand-400" : "text-slate-500 dark:text-slate-400 hover:text-brand-600"
+                    }`}
+                  >
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01" />
+                    </svg>
+                  </button>
+                  </div>
+                  <button
                     onClick={onSend}
-                    disabled={!draft.trim() || sending}
+                    disabled={(!draft.trim() && photos.length === 0) || sending || addingPhotos}
                     className="h-11 px-5 shrink-0 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium flex items-center justify-center disabled:opacity-40 transition-colors"
                   >
                     {sending ? "Sending…" : "Send"}

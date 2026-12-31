@@ -58,23 +58,27 @@ export async function getAccountBalance(
   return { balance: d.balance ?? "", currency: d.currency ?? "" };
 }
 
-// Send an SMS via Twilio's REST API (no SDK needed — just a POST).
+// Send a message (text, photos or both) via Twilio's REST API (no SDK needed — just a POST).
 export async function sendSms(opts: {
   accountSid: string;
   authToken: string;
   from: string;
   to: string;
   body: string;
+  mediaUrls?: string[]; // links Twilio downloads the photos from
 }): Promise<{ sid: string; status: string }> {
   const url = `https://api.twilio.com/2010-04-01/Accounts/${opts.accountSid}/Messages.json`;
   const auth = Buffer.from(`${opts.accountSid}:${opts.authToken}`).toString("base64");
+  const form = new URLSearchParams({ From: opts.from, To: opts.to });
+  if (opts.body) form.append("Body", opts.body);
+  for (const u of opts.mediaUrls ?? []) form.append("MediaUrl", u);
   const res = await fetch(url, {
     method: "POST",
     headers: {
       Authorization: `Basic ${auth}`,
       "Content-Type": "application/x-www-form-urlencoded",
     },
-    body: new URLSearchParams({ From: opts.from, To: opts.to, Body: opts.body }),
+    body: form,
   });
   const data = (await res.json()) as { sid?: string; status?: string; message?: string };
   if (!res.ok) throw new Error(data.message || "Twilio send failed");

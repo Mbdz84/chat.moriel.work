@@ -1,11 +1,12 @@
 import { type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isStoredPhoto, openStoredPhoto } from "@/lib/media";
 
 export const runtime = "nodejs";
 
 // GET /api/media?m=<messageId>&i=<index>[&dl=1]   (dl=1 downloads the file)
-// Streams a Twilio media file. Access is gated by RLS: the message is read as
+// Streams a photo: received ones from Twilio, sent ones from our own storage. Access is gated by RLS: the message is read as
 // the logged-in user, so only members (or super-admins) of its company can see
 // it. Twilio credentials are used server-side to fetch the file.
 // Types a browser may show in a tab. The type is chosen by whoever sent the
@@ -32,22 +33,34 @@ export async function GET(req: NextRequest) {
   if (!msg || !urls || !urls[index]) return new Response("Not found", { status: 404 });
 
   const admin = createAdminClient();
-  const { data: company } = await admin
-    .from("companies")
-    .select("twilio_account_sid, twilio_auth_token")
-    .eq("id", msg.company_id)
-    .single();
-  if (!company?.twilio_account_sid || !company?.twilio_auth_token) {
-    return new Response("Media unavailable", { status: 404 });
+  let buf: ArrayBuffer;
+  let rawType: string | null;
+
+  if (isStoredPhoto(urls[index])) {
+    const file = await openStoredPhoto(admin, msg.company_id, urls[index]);
+    if (!file) return new Response("Media unavailable", { status: 404 });
+    buf = await file.arrayBuffer();
+    rawType = file.type;
+  } else {
+    const { data: company } = await admin
+      .from("companies")
+      .select("twilio_account_sid, twilio_auth_token")
+      .eq("id", msg.company_id)
+      .single();
+    if (!company?.twilio_account_sid || !company?.twilio_auth_token) {
+      return new Response("Media unavailable", { status: 404 });
+    }
+
+    const authHeader =
+      "Basic " +
+      Buffer.from(`${company.twilio_account_sid}:${company.twilio_auth_token}`).toString("base64");
+    const res = await fetch(urls[index], { headers: { Authorization: authHeader } });
+    if (!res.ok) return new Response("Media unavailable", { status: 502 });
+    buf = await res.arrayBuffer();
+    rawType = res.headers.get("content-type");
   }
 
-  const authHeader =
-    "Basic " +
-    Buffer.from(`${company.twilio_account_sid}:${company.twilio_auth_token}`).toString("base64");
-  const res = await fetch(urls[index], { headers: { Authorization: authHeader } });
-  if (!res.ok) return new Response("Media unavailable", { status: 502 });
-
-  const type = (res.headers.get("content-type") || "application/octet-stream")
+  const type = (rawType || "application/octet-stream")
     .split(";")[0]
     .trim()
     .toLowerCase();
@@ -56,7 +69,6 @@ export async function GET(req: NextRequest) {
   const name = `chat-${messageId.replace(/[^\w-]/g, "").slice(0, 8)}-${index + 1}.${ext}`;
   const download = req.nextUrl.searchParams.get("dl") === "1" || !VIEWABLE.test(type);
 
-  const buf = await res.arrayBuffer();
   return new Response(buf, {
     headers: {
       "Content-Type": type,

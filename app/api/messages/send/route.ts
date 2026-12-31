@@ -4,16 +4,27 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getSuperadmin } from "@/lib/superadmin";
 import { sendSms } from "@/lib/twilio";
 import { pingChatChanged } from "@/lib/realtime";
+import { MAX_PHOTO_BYTES, savePhoto } from "@/lib/media";
+import { MAX_PHOTOS } from "@/lib/photo";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const { conversationId, body } = (await req.json()) as {
-    conversationId?: string;
-    body?: string;
-  };
-  if (!conversationId || !body?.trim()) {
+  const form = await req.formData().catch(() => null);
+  const conversationId = String(form?.get("conversationId") ?? "");
+  const text = String(form?.get("body") ?? "").trim();
+  const photos = (form?.getAll("photos") ?? []).filter(
+    (p): p is File => typeof p !== "string"
+  );
+  if (!conversationId || (!text && photos.length === 0)) {
     return NextResponse.json({ error: "Missing message." }, { status: 400 });
+  }
+  // The app always converts photos to small JPEGs before uploading.
+  if (
+    photos.length > MAX_PHOTOS ||
+    photos.some((p) => p.type !== "image/jpeg" || p.size > MAX_PHOTO_BYTES)
+  ) {
+    return NextResponse.json({ error: "Those photos can't be sent." }, { status: 400 });
   }
 
   // Who is calling? (session from cookies)
@@ -66,39 +77,75 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let sid: string | null = null;
-  let status = "sent";
+  // WhatsApp goes out through the same Twilio Messages API, but From/To must
+  // carry the "whatsapp:" prefix so it's delivered on WhatsApp, not SMS.
+  const isWa = convo.channel === "whatsapp";
+
+  let saved: { ref: string; url: string }[] = [];
   try {
-    // WhatsApp goes out through the same Twilio Messages API, but From/To must
-    // carry the "whatsapp:" prefix so it's delivered on WhatsApp, not SMS.
-    const isWa = convo.channel === "whatsapp";
-    const r = await sendSms({
-      accountSid: company.twilio_account_sid,
-      authToken: company.twilio_auth_token,
-      from: isWa ? `whatsapp:${convo.our_number}` : convo.our_number,
-      to: isWa ? `whatsapp:${convo.contact_number}` : convo.contact_number,
-      body: body.trim(),
-    });
-    sid = r.sid;
-    status = r.status;
+    saved = await Promise.all(
+      photos.map(async (p) =>
+        savePhoto(admin, convo.company_id, Buffer.from(await p.arrayBuffer()))
+      )
+    );
   } catch (e) {
-    status = "failed";
+    console.error("photo upload failed", e);
+    return NextResponse.json(
+      { error: "Could not upload the photo. Nothing was sent." },
+      { status: 502 }
+    );
   }
 
-  // Record the outgoing message (admin client — already authorized above).
-  await admin.from("messages").insert({
-    conversation_id: convo.id,
-    company_id: convo.company_id,
-    direction: "out",
-    channel: convo.channel ?? "sms",
-    body: body.trim(),
-    status,
-    twilio_sid: sid,
-  });
+  // SMS carries all photos in one message. WhatsApp allows one per message, so
+  // extra photos follow separately and the text goes with the first.
+  const parts =
+    isWa && saved.length > 1
+      ? saved.map((p, i) => ({ text: i === 0 ? text : "", media: [p] }))
+      : [{ text, media: saved }];
+
+  let sentPhotos = 0;
+  for (const part of parts) {
+    let sid: string | null = null;
+    let status = "sent";
+    let reason = "";
+    try {
+      const r = await sendSms({
+        accountSid: company.twilio_account_sid,
+        authToken: company.twilio_auth_token,
+        from: isWa ? `whatsapp:${convo.our_number}` : convo.our_number,
+        to: isWa ? `whatsapp:${convo.contact_number}` : convo.contact_number,
+        body: part.text,
+        mediaUrls: part.media.map((p) => p.url),
+      });
+      sid = r.sid;
+      status = r.status;
+    } catch (e) {
+      status = "failed";
+      reason = e instanceof Error ? e.message : "";
+    }
+
+    // Record the outgoing message (admin client — already authorized above).
+    await admin.from("messages").insert({
+      conversation_id: convo.id,
+      company_id: convo.company_id,
+      direction: "out",
+      channel: convo.channel ?? "sms",
+      body: part.text,
+      status,
+      twilio_sid: sid,
+      media_urls: part.media.length ? part.media.map((p) => p.ref) : null,
+    });
+
+    if (status === "failed") {
+      await pingChatChanged(convo.company_id);
+      return NextResponse.json(
+        { error: `Twilio rejected the message${reason ? `: ${reason}` : "."}`, sentPhotos },
+        { status: 502 }
+      );
+    }
+    sentPhotos += part.media.length;
+  }
   await pingChatChanged(convo.company_id); // update other open devices
 
-  if (status === "failed") {
-    return NextResponse.json({ error: "Twilio rejected the message." }, { status: 502 });
-  }
-  return NextResponse.json({ ok: true, status, sid });
+  return NextResponse.json({ ok: true });
 }
